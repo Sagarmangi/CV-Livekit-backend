@@ -65,6 +65,17 @@ jobs:
                -c "create role authenticated nologin;" \
                -c "create role service_role nologin;"
 
+      # Supabase Cloud provisions default privileges of its own that hand ALL
+      # on new objects in public to anon/authenticated -- wider than 0002's
+      # SELECT. Reproduced here so the anon-access test below proves 0028
+      # removes those as well, not only what this repo granted.
+      - name: Mimic Supabase Cloud's default privileges
+        run: |
+          psql -v ON_ERROR_STOP=1 \
+            -c "alter default privileges for role postgres in schema public grant all on tables to anon, authenticated, service_role;" \
+            -c "alter default privileges for role postgres in schema public grant all on sequences to anon, authenticated, service_role;" \
+            -c "alter default privileges for role postgres in schema public grant all on functions to anon, authenticated, service_role;"
+
       # Same order the migrator uses (zero-padded names sort numerically); each
       # file in its own transaction, and the first error fails the job.
       - name: Apply every migration in order
@@ -85,3 +96,13 @@ jobs:
           psql -v ON_ERROR_STOP=1 -At \
             -c "select count(*) from agents" \
             -c "select column_name from information_schema.columns where table_name = 'call_logs' and column_name in ('channel', 'is_test') order by 1"
+
+      # 0028 only revokes, so a second run must succeed and change nothing.
+      - name: Re-apply 0028 (idempotent)
+        run: psql -v ON_ERROR_STOP=1 -q -1 -f supabase/migrations/0028_revoke_anon_table_access.sql
+
+      # anon/authenticated reach no table, sequence or definer function; new
+      # tables and functions stay closed; service_role keeps full access; the
+      # guard aborts 0028 when a grant survives.
+      - name: anon has no access
+        run: psql -v ON_ERROR_STOP=1 -f supabase/tests/anon_has_no_access.sql
